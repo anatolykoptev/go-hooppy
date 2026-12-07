@@ -222,13 +222,42 @@ func TestRunListPosts_AllHighChurn_BenignInsertSucceeds(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	code := runListPosts(context.Background(), c, &out, &errOut, hooppy.ListPostsFilter{}, true)
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0 — a benign mid-walk insert (unique=4, firstTotal=2, lastTotal=3) must NOT fail the walk; the old equality check false-alarmed here (4 != 3); stderr=%s", code, errOut.String())
-	}
+	// Decode stdout BEFORE the exit-code assertion: the rows are what this
+	// test guards, so a walk returning nothing must fail on the row
+	// assertions, not on whichever exit code the walker happens to return.
+	// RED-on-revert: if the walker returns an empty list and
+	// NewAllListEnvelopeHighChurn is weakened so the empty list passes
+	// validation, the exit code is 0 and only these row assertions fail —
+	// without them the test silently stops guarding the presence of data.
+	//
 	// stdout must be valid JSON (an AllListEnvelope).
 	var env hooppy.AllListEnvelope
 	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
-		t.Fatalf("stdout is not a valid AllListEnvelope: %v (stdout=%q)", err, out.String())
+		t.Fatalf("the --all walk returned no rows — stdout is not a valid AllListEnvelope: %v (stdout=%q, stderr=%q)", err, out.String(), errOut.String())
+	}
+	rows, ok := env.List.([]interface{})
+	if !ok {
+		t.Fatalf("the --all walk returned no rows — AllListEnvelope.list is not an array (type %T, stdout=%q, stderr=%q)", env.List, out.String(), errOut.String())
+	}
+	if len(rows) != 4 {
+		t.Fatalf("len(rows) = %d, want 4 — the --all walk must return every row it served (ids 1-4 across two pages), not just exit 0; stdout=%q stderr=%q", len(rows), out.String(), errOut.String())
+	}
+	for i, want := range []int{1, 2, 3, 4} {
+		row, ok := rows[i].(map[string]interface{})
+		if !ok {
+			t.Fatalf("rows[%d] is not an object (type %T) — cannot verify the walk returned rows 1-4; stdout=%q", i, rows[i], out.String())
+		}
+		if id, ok := row["id"].(float64); !ok || int(id) != want {
+			t.Errorf("rows[%d].id = %v, want %d — the --all walk must return the rows it served in order [1,2,3,4]; stdout=%q", i, row["id"], want, out.String())
+		}
+	}
+	// total_rows is the server's last-seen total (3 after the mid-walk
+	// insert), NOT len(list): the walk passes it through unchanged.
+	if env.TotalRows != 3 {
+		t.Errorf("AllListEnvelope.total_rows = %d, want 3 — the last-seen total after the benign mid-walk insert", env.TotalRows)
+	}
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 — a benign mid-walk insert (unique=4, firstTotal=2, lastTotal=3) must NOT fail the walk; the old equality check false-alarmed here (4 != 3); stderr=%s", code, errOut.String())
 	}
 	if env.IsHasMore {
 		t.Errorf("AllListEnvelope.is_has_more = true, want false — an --all walk pins is_has_more false")
