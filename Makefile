@@ -47,3 +47,4 @@ install: build
 py-test:
 	python3 scripts/test_issue_open_tasks.py
 	python3 -I scripts/test_fetch_api_docs.py
+	python3 -I scripts/test_record_fixture.py

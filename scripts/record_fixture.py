@@ -19,11 +19,20 @@ Reduction rules:
                element's shape (keys merged across all elements, recursed).
                A heterogeneous array's key set is the union of what each
                element actually carries, so a key present only in element 2
-               survives. Scalar/mixed arrays keep the reduced first element.
+               survives. Mixed-kind arrays merge the container elements that
+               are present (a container beats a scalar or None; with no dicts
+               the lists merge; with scalars only, a fixed rank str > float >
+               int > bool > None decides) so the result never depends on
+               element order. When elements of more than one non-null JSON
+               kind meet, one stderr line per path warns of the type conflict;
+               the recording still succeeds, deterministically.
                LIMITATION: the union is a single merged element, so per-element
                key PRESENCE patterns (which element has which key) are lost —
-               only the union key set and a merged shape are recorded. This is
-               a deliberate trade for completeness of the key set.
+               only the union key set and a merged shape are recorded. When
+               element types conflict, one type wins by the fixed rule above
+               and the other types are lost — visible in the stderr warning at
+               record time. This is a deliberate trade for completeness of the
+               key set.
     string  -> "str"
     integer -> 0
     float   -> 0.0   (ALWAYS — a float that is mathematically an integer is NOT
@@ -134,42 +143,82 @@ def is_already_reduced(decoded) -> bool:
     placeholder — i.e. the input looks already-reduced, not a raw response."""
     leaves = list(_scalar_leaves(decoded))
     if not leaves:
-        return False
+        # No scalar leaves at all: nothing is left to reduce, so the document
+        # IS a silent fixed point (reduce(doc) == doc) exactly like a fully
+        # placeholder one — --from-file must refuse it too.
+        return True
     return all(_is_placeholder_scalar(leaf) for leaf in leaves)
 
 
-def merge_values(values):
+def _kind(v) -> str:
+    """The JSON-kind label of a reduced value, for conflict reporting."""
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "bool"
+    if isinstance(v, dict):
+        return "dict"
+    if isinstance(v, list):
+        return "list"
+    if isinstance(v, str):
+        return "str"
+    if isinstance(v, int):
+        return "int"
+    return "float"
+
+
+# Scalar tie-break rank. Position never decides: str > float > int > bool >
+# None, so a scalar-only merge is deterministic under any element order.
+_SCALAR_RANK = {"str": 4, "float": 3, "int": 2, "bool": 1, "null": 0}
+
+# Paths already warned about, so a conflict emits ONE stderr line per path per
+# process even when the same shape is met in several array elements.
+_warned_paths = set()
+
+
+def merge_values(values, path=""):
     """Merge a list of already-reduced JSON values into one.
 
     The array reducer keeps ONE element that is the UNION of every element's
     shape: for object elements the key sets are unioned (shared keys recursed);
-    for list elements the element shapes are unioned; otherwise the first
-    reduced value wins. This records the full key set a heterogeneous array
-    actually carries, so a key present only in element 2 survives — the
-    completeness hole "arrays keep only element 0" left.
+    for list elements the element shapes are unioned. A container beats a
+    scalar or None, so a mixed-kind array never loses a shape because of
+    element order. With scalars only, a fixed rank (str > float > int > bool >
+    None) decides — never position. When the present elements span more than
+    one non-null JSON kind, one stderr line per path names the conflict; the
+    merge still succeeds, deterministically.
     """
     if not values:
         return None
-    if all(isinstance(x, dict) for x in values):
+    dicts = [x for x in values if isinstance(x, dict)]
+    lists = [x for x in values if isinstance(x, list)]
+    if dicts:
         out = {}
         keys = set()
-        for d in values:
+        for d in dicts:
             keys.update(d.keys())
         for k in sorted(keys):
-            present = [d[k] for d in values if k in d]
-            out[k] = merge_values(present)
-        return out
-    if all(isinstance(x, list) for x in values):
+            present = [d[k] for d in dicts if k in d]
+            out[k] = merge_values(present, path + "." + k)
+        result, kept = out, "dict"
+    elif lists:
         elems = []
-        for lst in values:
+        for lst in lists:
             elems.extend(lst)
-        if not elems:
-            return []
-        return [merge_values(elems)]
-    return values[0]
+        result = [merge_values(elems, path)] if elems else []
+        kept = "list"
+    else:
+        result = max(values, key=lambda v: _SCALAR_RANK[_kind(v)])
+        kept = _kind(result)
+    nonnull_kinds = sorted({_kind(x) for x in values if x is not None})
+    if len(nonnull_kinds) > 1 and path not in _warned_paths:
+        _warned_paths.add(path)
+        print(f"record_fixture: type conflict at {path}: "
+              f"{', '.join(nonnull_kinds)}; kept {kept}", file=sys.stderr)
+    return result
 
 
-def reduce_value(v):
+def reduce_value(v, path=""):
     """Apply the mechanical reduction to a generic-decoded JSON value."""
     if v is None:
         return None
@@ -190,9 +239,9 @@ def reduce_value(v):
     if isinstance(v, list):
         if not v:
             return []
-        return [merge_values([reduce_value(x) for x in v])]
+        return [merge_values([reduce_value(x, path) for x in v], path)]
     if isinstance(v, dict):
-        return {k: reduce_value(val) for k, val in v.items()}
+        return {k: reduce_value(val, path + "." + k) for k, val in v.items()}
     raise TypeError(f"unexpected JSON type: {type(v).__name__}")
 
 
@@ -332,7 +381,8 @@ def main(argv: list[str]) -> int:
             return 1
         if is_already_reduced(decoded):
             print(f"--from-file: {raw_path} appears already-reduced (every scalar "
-                  f"leaf is a placeholder). --from-file reduces a RAW response; "
+                  f"leaf is a placeholder, or it has no scalar values at all). "
+                  f"--from-file reduces a RAW response; "
                   f"re-running it on a committed fixture is a silent fixed point "
                   f"that records nothing. Pass a raw response captured from the "
                   f"API.", file=sys.stderr)
