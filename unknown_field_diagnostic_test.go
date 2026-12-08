@@ -151,7 +151,7 @@ var jsonUnmarshalerType = reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()
 // A `json:"-"` field is excluded. A field with no tag uses its Go name.
 func jsonFields(t reflect.Type) map[string]reflect.Type {
 	candidates := map[string][]fieldCandidate{}
-	collectJSONFields(t, 0, candidates)
+	collectJSONFields(t, 0, candidates, map[reflect.Type]bool{})
 	out := make(map[string]reflect.Type, len(candidates))
 	for name, cs := range candidates {
 		if winner, ok := dominantField(cs); ok {
@@ -181,7 +181,15 @@ type fieldCandidate struct {
 //
 // An embedded NON-struct must not be recursed into at all: that panics with
 // "reflect: NumField of non-struct type".
-func collectJSONFields(t reflect.Type, depth int, out map[string][]fieldCandidate) {
+//
+// visited carries the struct types on the CURRENT walk path, matching
+// encoding/json's own typeFields guard: a self-referential embedded type
+// (type selfRef struct { *selfRef; A int }) would otherwise recurse forever
+// and kill the whole test process with a stack overflow — a process kill,
+// not a red test. The set is per PATH (marked before recursion, unmarked
+// after), not global: a diamond — the same embedded type reached by two
+// different paths — is legitimate and must still contribute its fields.
+func collectJSONFields(t reflect.Type, depth int, out map[string][]fieldCandidate, visited map[reflect.Type]bool) {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		ft := derefType(f.Type)
@@ -191,7 +199,12 @@ func collectJSONFields(t reflect.Type, depth int, out map[string][]fieldCandidat
 		}
 		embeddedStruct := f.Anonymous && ft.Kind() == reflect.Struct
 		if embeddedStruct && tag == "" {
-			collectJSONFields(ft, depth+1, out)
+			if visited[ft] {
+				continue
+			}
+			visited[ft] = true
+			collectJSONFields(ft, depth+1, out, visited)
+			delete(visited, ft)
 			continue
 		}
 		// Everything else is a named field. encoding/json never populates an
@@ -2158,6 +2171,120 @@ func TestJSONFields_EmbeddedUnexportedScalarIsIgnored(t *testing.T) {
 	got := jsonFields(reflect.TypeOf(host{}))
 	if _, ok := got["namedScalar"]; ok {
 		t.Errorf("jsonFields reports %q as modelled (got %v) — the decoder ignores it entirely, so the walker would call a dropped key covered", "namedScalar", keysOf(got))
+	}
+}
+
+// TestJSONFields_SelfReferentialEmbedded pins issue #123: a type that
+// (transitively) embeds itself must TERMINATE, not recurse forever. Before
+// the fix the failure mode was a process kill — "fatal error: stack
+// overflow" — that takes the whole `go test` run with it and reads as
+// infrastructure flake rather than a defect in the type under test.
+// encoding/json's own typeFields guards this with a visited set; jsonFields
+// now models the same guard.
+//
+// Mutation: remove the visited check in collectJSONFields and this test's
+// run dies with `fatal error: stack overflow` — NOT an assertion failure.
+// The guard is pinned against the real failure mode, not a proxy for it.
+func TestJSONFields_SelfReferentialEmbedded(t *testing.T) {
+	type selfRef struct {
+		*selfRef
+		A int
+	}
+	type outer struct {
+		*selfRef
+		A int
+	}
+	// The premise, measured rather than assumed: the decoder fills the
+	// outer field and does not reject the self-referential shape.
+	var o outer
+	if err := json.Unmarshal([]byte(`{"A":3}`), &o); err != nil {
+		t.Fatalf("premise: %v", err)
+	}
+	if o.A != 3 {
+		t.Fatalf("premise broken: encoding/json did not fill the outer field (%+v)", o)
+	}
+	got := jsonFields(reflect.TypeOf(outer{}))
+	if _, ok := got["A"]; !ok {
+		t.Errorf("jsonFields lost %q (got %v) — the self-referential walk terminated but dropped the field", "A", keysOf(got))
+	}
+}
+
+// TestJSONFields_MutuallyRecursiveEmbedded pins the two-type cycle: mutA
+// embeds *mutB, mutB embeds *mutA. Same failure mode as the self-reference
+// case (stack overflow), same guard.
+func TestJSONFields_MutuallyRecursiveEmbedded(t *testing.T) {
+	// The premise: the decoder fills both the direct and the promoted
+	// field, so the keys the walk must report are the keys it populates.
+	v := mutA{mutB: &mutB{}}
+	if err := json.Unmarshal([]byte(`{"a":1,"b":2}`), &v); err != nil {
+		t.Fatalf("premise: %v", err)
+	}
+	if v.A != 1 || v.mutB.B != 2 {
+		t.Fatalf("premise broken: encoding/json did not fill the promoted field (%+v %+v)", v, v.mutB)
+	}
+	got := jsonFields(reflect.TypeOf(mutA{}))
+	for _, want := range []string{"a", "b"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("jsonFields lost %q (got %v) — the mutual-recursion walk terminated but dropped the field", want, keysOf(got))
+		}
+	}
+}
+
+// mutA and mutB are package-level because GO SCOPE forbids the pair inside
+// a function block: a declaration's scope begins at the END of its
+// specification, so two local types cannot reference each other. The cycle
+// itself is the point of the test.
+type mutA struct {
+	*mutB
+	A int `json:"a"`
+}
+
+type mutB struct {
+	*mutA
+	B int `json:"b"`
+}
+
+// TestJSONFields_DiamondEmbeddedIsPerPath pins the guard's SCOPE: the
+// visited set tracks the types on the CURRENT path, so a legitimate repeat —
+// the same embedded type reached by two different paths, no cycle — is walked
+// again. Observable only through dominance: leaf is reached first at depth 2
+// (via mid), where it ties with rival's "l" and the key would be ambiguous;
+// the second visit, directly at depth 1, is what makes leaf's "l" win, as it
+// does in encoding/json. A global visited set (or a missing unmark) skips that
+// second visit and the key vanishes.
+//
+// Mutation: drop `delete(visited, ft)` in collectJSONFields and this test
+// fails by assertion ("l" lost).
+func TestJSONFields_DiamondEmbeddedIsPerPath(t *testing.T) {
+	type leaf struct {
+		L int `json:"l"`
+	}
+	type mid struct {
+		leaf
+	}
+	type rival struct {
+		L int `json:"l"`
+	}
+	type midR struct {
+		rival
+	}
+	type diamond struct {
+		mid  // path 1: leaf's "l" promoted at depth 2
+		midR // rival's "l" at depth 2 ties with it
+		leaf // path 2: the SAME leaf type, directly at depth 1: wins
+	}
+	// The premise: the decoder resolves the tie by depth and fills the
+	// shallower (directly embedded) leaf.
+	var d diamond
+	if err := json.Unmarshal([]byte(`{"l":7}`), &d); err != nil {
+		t.Fatalf("premise: %v", err)
+	}
+	if d.leaf.L != 7 {
+		t.Fatalf("premise broken: encoding/json did not fill the shallower leaf (%+v)", d)
+	}
+	got := jsonFields(reflect.TypeOf(diamond{}))
+	if _, ok := got["l"]; !ok {
+		t.Errorf("jsonFields lost %q (got %v) — a legitimate repeat was dropped; the visited set must be per path, not global", "l", keysOf(got))
 	}
 }
 
