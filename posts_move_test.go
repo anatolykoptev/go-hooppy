@@ -4,13 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/anatolykoptev/go-kit/retry"
 )
 
 // scheduleDrivenEditBody is a GET /posts/{id}/edit fixture for a
@@ -1015,6 +1020,85 @@ func TestBatchMovePosts_GuardStopsOnCancelledContext(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "2 of 3 ids were not checked") {
 		t.Errorf("error = %v", err)
+	}
+}
+
+// TestBatchMovePosts_GuardStopsWhenDeadlineExpiresInRetry pins the bulk stop
+// rule on the retry path: the context DEADLINE expires while doWithRetry waits
+// in its backoff (retries on, unlike newTestClient), and the resulting
+// wrapped context.DeadlineExceeded is NOT the server's answer, so the guard
+// must stop at the first id instead of reading every id's edit state.
+//
+// RED-on-revert: make IsServerAnswer return true for a wrapped
+// context.DeadlineExceeded — the loop reads all 3 ids and the "exactly one
+// GET" assertion fails.
+func TestBatchMovePosts_GuardStopsWhenDeadlineExpiresInRetry(t *testing.T) {
+	var gets atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/posts/batch/move":
+			t.Errorf("POST /posts/batch/move was sent — the guard must stop before the move")
+			w.Write([]byte(`{"success":true}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/posts/") && strings.HasSuffix(r.URL.Path, "/edit"):
+			gets.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"error":"unavailable"}`))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+	c, err := NewClient(Config{Token: "x", BaseURL: srv.URL, RetryOptions: &retry.Options{
+		MaxAttempts:  10,
+		InitialDelay: 5 * time.Second,
+		MaxDelay:     5 * time.Second,
+	}})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	_, err = c.BatchMovePosts(ctx, []int{51, 52, 53}, 55576)
+	if err == nil {
+		t.Fatal("expected an error from the deadline expiring inside the retry backoff")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want it to wrap context.DeadlineExceeded", err)
+	}
+	if got := gets.Load(); got != 1 {
+		t.Errorf("GETs reaching the server = %d, want 1 — the guard must stop at the first id, not retry-read every id", got)
+	}
+	if !strings.Contains(err.Error(), "2 of 3 ids were not checked") {
+		t.Errorf("error = %v, want it to name the 2 unchecked ids", err)
+	}
+}
+
+// TestBulkStop_DeadlineAndCancelAreNoAnswer pins the BulkStop rule itself on
+// the two context outcomes: a deadline that expires and a cancellation —
+// bare or wrapped — are not the server's answer, so each must stop the loop
+// at the first Observe instead of counting as a server error.
+func TestBulkStop_DeadlineAndCancelAreNoAnswer(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"deadline", context.DeadlineExceeded},
+		{"cancel", context.Canceled},
+		{"wrapped deadline", fmt.Errorf("x: %w", context.DeadlineExceeded)},
+		{"wrapped cancel", fmt.Errorf("x: %w", context.Canceled)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stop BulkStop
+			halt, why := stop.Observe(tt.err)
+			if !halt {
+				t.Fatalf("Observe(%v) = halt=false, want the loop to stop at the first outcome", tt.err)
+			}
+			if !strings.Contains(why, tt.err.Error()) {
+				t.Errorf("why = %q, want it to carry %q", why, tt.err)
+			}
+		})
 	}
 }
 
