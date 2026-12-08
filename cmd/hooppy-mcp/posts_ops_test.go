@@ -231,6 +231,40 @@ func TestBatchDeleteTool_R7_EveryIDNotFoundIsAToolErrorWithTheRecord(t *testing.
 	}
 }
 
+// TestBatchDeleteTool_R6_BatchNotFoundIsATerminalToolError is R6 on MCP: a 404
+// on POST /posts/batch/delete means the endpoint, base URL or route is wrong,
+// not that the ids are gone. The tool error is terminal after exactly one
+// request: no per-id DELETE runs, whose 404s would be misread as "already
+// gone".
+//
+// Mutation: ops/posts_delete.go, remove the hooppy.IsNotFound branch after the
+// transport check: the per-id run starts and the request list assertion fails.
+func TestBatchDeleteTool_R6_BatchNotFoundIsATerminalToolError(t *testing.T) {
+	st := newPostsStub(t)
+	defer st.Close()
+	st.batchDelete.status, st.batchDelete.body = 404, `{"error":"no route"}`
+
+	res := callTool(t, "hooppy_batch_delete_posts", map[string]any{"ids": []int{5, 6, 7}})
+	txt := toolResultText(res)
+
+	st.mu.Lock()
+	reqs := append([]string(nil), st.requests...)
+	st.mu.Unlock()
+
+	if !reflect.DeepEqual(reqs, []string{"POST /posts/batch/delete"}) {
+		t.Errorf("requests = %v, want exactly the one batch POST: a per-id DELETE run would answer 404s that read as \"already gone\"", reqs)
+	}
+	if !res.IsError {
+		t.Errorf("a terminal batch 404 must be a tool error, got: %s", txt)
+	}
+	if !strings.Contains(txt, "the batch endpoint answered 404") || !strings.Contains(txt, "nothing was sent per id") {
+		t.Errorf("error = %q, want the op's terminal 404 wording (\"the batch endpoint answered 404\", \"nothing was sent per id\")", txt)
+	}
+	if strings.Contains(txt, "already_gone") {
+		t.Errorf("the terminal 404 must not carry an already_gone record: %s", txt)
+	}
+}
+
 // TestDeleteTool_SingleIDUsesDELETE: hooppy_delete_post deletes through
 // DELETE /posts/{id} and keeps the {"success": true} field.
 func TestDeleteTool_SingleIDUsesDELETE(t *testing.T) {
