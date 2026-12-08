@@ -2246,8 +2246,15 @@ type mutB struct {
 
 // TestJSONFields_DiamondEmbeddedIsPerPath pins the guard's SCOPE: the
 // visited set tracks the types on the CURRENT path, so a legitimate repeat —
-// the same embedded type reached by two different paths, no cycle — still
-// contributes its fields. A global visited set would drop the second visit.
+// the same embedded type reached by two different paths, no cycle — is walked
+// again. Observable only through dominance: leaf is reached first at depth 2
+// (via mid), where it ties with rival's "l" and the key would be ambiguous;
+// the second visit, directly at depth 1, is what makes leaf's "l" win, as it
+// does in encoding/json. A global visited set (or a missing unmark) skips that
+// second visit and the key vanishes.
+//
+// Mutation: drop `delete(visited, ft)` in collectJSONFields and this test
+// fails by assertion ("l" lost).
 func TestJSONFields_DiamondEmbeddedIsPerPath(t *testing.T) {
 	type leaf struct {
 		L int `json:"l"`
@@ -2255,18 +2262,25 @@ func TestJSONFields_DiamondEmbeddedIsPerPath(t *testing.T) {
 	type mid struct {
 		leaf
 	}
-	type diamond struct {
-		mid  // path 1: leaf's fields promoted at depth 2
-		leaf // path 2: the SAME type reached directly, at depth 1
+	type rival struct {
+		L int `json:"l"`
 	}
-	// The premise: the decoder resolves the two paths by depth and fills
-	// the shallower (directly embedded) leaf.
+	type midR struct {
+		rival
+	}
+	type diamond struct {
+		mid  // path 1: leaf's "l" promoted at depth 2
+		midR // rival's "l" at depth 2 ties with it
+		leaf // path 2: the SAME leaf type, directly at depth 1: wins
+	}
+	// The premise: the decoder resolves the tie by depth and fills the
+	// shallower (directly embedded) leaf.
 	var d diamond
 	if err := json.Unmarshal([]byte(`{"l":7}`), &d); err != nil {
 		t.Fatalf("premise: %v", err)
 	}
 	if d.leaf.L != 7 {
-		t.Fatalf("premise broken: encoding/json did not fill the shallower leaf (%+v %+v)", d, d.mid)
+		t.Fatalf("premise broken: encoding/json did not fill the shallower leaf (%+v)", d)
 	}
 	got := jsonFields(reflect.TypeOf(diamond{}))
 	if _, ok := got["l"]; !ok {
