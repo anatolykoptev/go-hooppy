@@ -66,22 +66,13 @@ func (c *Client) ListAllCrossPostings(ctx context.Context) ([]CrossPosting, erro
 // match total_rows. Cross-posting is low-churn → equality check, not the
 // high-churn first-total rule.
 func (c *Client) ListAllCrossPostingsWithTotal(ctx context.Context) ([]CrossPosting, int, error) {
-	all := make([]CrossPosting, 0)
-	var totalRows int
-	for page := 1; ; page++ {
-		if page > maxListAllPages {
-			return nil, 0, fmt.Errorf("hooppy: ListAllCrossPostings exceeded %d pages without is_has_more going false — aborting to avoid an unbounded walk", maxListAllPages)
-		}
+	return paginateAll("ListAllCrossPostings", func(page int) ([]CrossPosting, int, bool, error) {
 		resp, err := c.ListCrossPostings(ctx, page)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
-		all = append(all, resp.List...)
-		totalRows = resp.TotalRows
-		if !resp.IsHasMore {
-			return all, totalRows, nil
-		}
-	}
+		return resp.List, resp.TotalRows, resp.IsHasMore, nil
+	})
 }
 
 // GetCrossPostingEdit returns a connection's full editable state via

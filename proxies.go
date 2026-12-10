@@ -58,22 +58,13 @@ func (c *Client) ListAllProxies(ctx context.Context) ([]Proxy, error) {
 // NewAllListEnvelope. See projects.ListAllSchedulesWithTotal and
 // NewAllListEnvelope for what the envelope catches and what it does not.
 func (c *Client) ListAllProxiesWithTotal(ctx context.Context) ([]Proxy, int, error) {
-	all := make([]Proxy, 0)
-	var totalRows int
-	for page := 1; ; page++ {
-		if page > maxListAllPages {
-			return nil, 0, fmt.Errorf("hooppy: ListAllProxies exceeded %d pages without is_has_more going false — aborting to avoid an unbounded walk", maxListAllPages)
-		}
+	return paginateAll("ListAllProxies", func(page int) ([]Proxy, int, bool, error) {
 		resp, err := c.ListProxies(ctx, page)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
-		all = append(all, resp.List...)
-		totalRows = resp.TotalRows
-		if !resp.IsHasMore {
-			return all, totalRows, nil
-		}
-	}
+		return resp.List, resp.TotalRows, resp.IsHasMore, nil
+	})
 }
 
 // CreateProxy creates a new proxy via POST /proxies.
