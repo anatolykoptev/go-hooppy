@@ -57,22 +57,13 @@ func (c *Client) ListAllWatermarks(ctx context.Context) ([]Watermark, error) {
 // passed to NewAllListEnvelope. See projects.ListAllSchedulesWithTotal and
 // NewAllListEnvelope for what the envelope catches and what it does not.
 func (c *Client) ListAllWatermarksWithTotal(ctx context.Context) ([]Watermark, int, error) {
-	all := make([]Watermark, 0)
-	var totalRows int
-	for page := 1; ; page++ {
-		if page > maxListAllPages {
-			return nil, 0, fmt.Errorf("hooppy: ListAllWatermarks exceeded %d pages without is_has_more going false — aborting to avoid an unbounded walk", maxListAllPages)
-		}
+	return paginateAll("ListAllWatermarks", func(page int) ([]Watermark, int, bool, error) {
 		resp, err := c.ListWatermarks(ctx, page)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
-		all = append(all, resp.List...)
-		totalRows = resp.TotalRows
-		if !resp.IsHasMore {
-			return all, totalRows, nil
-		}
-	}
+		return resp.List, resp.TotalRows, resp.IsHasMore, nil
+	})
 }
 
 // CreateWatermark creates a new watermark via POST /watermarks.

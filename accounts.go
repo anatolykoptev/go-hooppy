@@ -163,23 +163,14 @@ func (c *Client) ListAllAccounts(ctx context.Context, f ListAccountsFilter) ([]A
 // NewAllListEnvelope. See projects.ListAllSchedulesWithTotal and
 // NewAllListEnvelope for what the envelope catches and what it does not.
 func (c *Client) ListAllAccountsWithTotal(ctx context.Context, f ListAccountsFilter) ([]Account, int, error) {
-	all := make([]Account, 0)
-	var totalRows int
-	for page := 1; ; page++ {
-		if page > maxListAllPages {
-			return nil, 0, fmt.Errorf("hooppy: ListAllAccounts exceeded %d pages without is_has_more going false — aborting to avoid an unbounded walk", maxListAllPages)
-		}
+	return paginateAll("ListAllAccounts", func(page int) ([]Account, int, bool, error) {
 		f.Page = page
 		resp, err := c.ListAccounts(ctx, f)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
-		all = append(all, resp.List...)
-		totalRows = resp.TotalRows
-		if !resp.IsHasMore {
-			return all, totalRows, nil
-		}
-	}
+		return resp.List, resp.TotalRows, resp.IsHasMore, nil
+	})
 }
 
 // DisconnectPage disconnects a page (social media group) by ID via

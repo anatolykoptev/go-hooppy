@@ -98,6 +98,30 @@ func (c *Client) ListSchedules(ctx context.Context, page int) (*SchedulesRespons
 // error rather than silently truncating.
 const maxListAllPages = 1000
 
+// paginateAll walks a 1-indexed list endpoint until is_has_more is false,
+// accumulating rows and carrying the last-seen total_rows. name is the
+// public walk's base name and is used only in the cap error, whose text is
+// part of the client surface. A fetch error is returned unchanged with a
+// zero total, matching the hand-written walks this helper replaces.
+func paginateAll[T any](name string, fetch func(page int) (list []T, totalRows int, isHasMore bool, err error)) ([]T, int, error) {
+	all := make([]T, 0)
+	var totalRows int
+	for page := 1; ; page++ {
+		if page > maxListAllPages {
+			return nil, 0, fmt.Errorf("hooppy: %s exceeded %d pages without is_has_more going false — aborting to avoid an unbounded walk", name, maxListAllPages)
+		}
+		list, pageTotalRows, isHasMore, err := fetch(page)
+		if err != nil {
+			return nil, 0, err
+		}
+		all = append(all, list...)
+		totalRows = pageTotalRows
+		if !isHasMore {
+			return all, totalRows, nil
+		}
+	}
+}
+
 // ListAllSchedules walks /posts/schedules from page 1, accumulating
 // schedules until is_has_more is false. The walk MUST start at page 1: the
 // Hooppy API is 1-indexed and a request with no page param is
@@ -126,22 +150,13 @@ func (c *Client) ListAllSchedules(ctx context.Context) ([]Schedule, error) {
 // served a truncated list. See NewAllListEnvelope for the specific failure
 // this catches and the ones it does not.
 func (c *Client) ListAllSchedulesWithTotal(ctx context.Context) ([]Schedule, int, error) {
-	all := make([]Schedule, 0)
-	var totalRows int
-	for page := 1; ; page++ {
-		if page > maxListAllPages {
-			return nil, 0, fmt.Errorf("hooppy: ListAllSchedules exceeded %d pages without is_has_more going false — aborting to avoid an unbounded walk", maxListAllPages)
-		}
+	return paginateAll("ListAllSchedules", func(page int) ([]Schedule, int, bool, error) {
 		resp, err := c.ListSchedules(ctx, page)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
-		all = append(all, resp.List...)
-		totalRows = resp.TotalRows
-		if !resp.IsHasMore {
-			return all, totalRows, nil
-		}
-	}
+		return resp.List, resp.TotalRows, resp.IsHasMore, nil
+	})
 }
 
 // ListAllProjects walks /posts/projects from page 1, accumulating
@@ -164,22 +179,13 @@ func (c *Client) ListAllProjects(ctx context.Context) ([]Project, error) {
 // ListAllProjectsWithTotal is ListAllProjects but also returns the server's
 // last-seen total_rows. See ListAllSchedulesWithTotal.
 func (c *Client) ListAllProjectsWithTotal(ctx context.Context) ([]Project, int, error) {
-	all := make([]Project, 0)
-	var totalRows int
-	for page := 1; ; page++ {
-		if page > maxListAllPages {
-			return nil, 0, fmt.Errorf("hooppy: ListAllProjects exceeded %d pages without is_has_more going false — aborting to avoid an unbounded walk", maxListAllPages)
-		}
+	return paginateAll("ListAllProjects", func(page int) ([]Project, int, bool, error) {
 		resp, err := c.ListProjects(ctx, page)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
-		all = append(all, resp.List...)
-		totalRows = resp.TotalRows
-		if !resp.IsHasMore {
-			return all, totalRows, nil
-		}
-	}
+		return resp.List, resp.TotalRows, resp.IsHasMore, nil
+	})
 }
 
 // AllListEnvelope is the response shape for an --all walk: the full
