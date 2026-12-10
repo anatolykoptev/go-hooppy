@@ -243,6 +243,41 @@ A row whose `operation_date` fails to parse is reported in `unparseable_rows` �
 
 **`--since` semantics:** `0` means "no window" (every dated row is included); a negative value is rejected with an error (never silently clamped — clamping a bad value into the quietest configuration hides exactly the failures the command exists to surface).
 
+## Exit codes
+
+Every command follows one convention: `0` complete, `1` error (no usable
+result), `2` **partial** — the result is usable but incomplete, such as a
+capped `--all` search walk (the server refuses paging past its reachable
+window) or a truncated queue read (`is_has_more=true`). A partial result
+still emits everything the server returned on stdout, with stderr explaining
+what is missing and how to recover it, so a script can tell "everything came
+back" from "something usable came back but not all of it" from "nothing
+usable came back".
+
+| Command | Exit codes |
+|---------|------------|
+| `search posts` | 0, 1, 2 — 2 when the `--all` walk is capped by the server's reachable window (`max_result_window`); rows are emitted, stderr names the count and the `--date-from`/`--date-to` remedy |
+| `search rewrite`, `search import` | 0, 1, 2 — 2 when a batch is partially landed (some posts published, some failed); stdout records what landed |
+| `posts delete` | 0, 1, 2 — 2 when the delete is partial (some ids deleted, some failed); stdout lists both |
+| `schedules queue` | 0, 1, 2 — 2 when the calendar is truncated (`is_has_more=true`) or the requested `--page` is past the end |
+| `search stop` | 0, 1, 2 — 2 when the stop was accepted but parsing is still in progress or the status could not be confirmed |
+| `doctor` | 0 or 1 — see below |
+| All other commands — `accounts`, `pages list`, `pages disconnect`, `posts list`, `posts create`, `posts update`, `posts where`, `posts move`, `posts edit`, `posts crosspost`, `projects list`, `projects create`, `projects delete`, `projects update`, `schedules list` (including `--repeated`), `schedules create`, `schedules delete`, `schedules update`, `schedules show`, `schedules times`, `files upload-media`, `files upload-document`, `user`, `watermarks list`, `watermarks create`, `watermarks delete`, `watermarks update`, `proxies list`, `proxies create`, `proxies delete`, `proxies update`, `notifications`, `mcp-config`, `search sources`, `search status`, `search parse`, `search copy`, `crossposting list`, `crossposting show`, `crossposting stats` | 0 or 1 |
+
+An unknown command or an invalid flag also exits `1` (the cobra error path).
+
+`doctor` is the deliberate exception: it uses `1` for "found problems" — that
+is a *result* of a successful check, not a failure of the command (the report
+itself was produced and printed fine). `--exit-code=false` turns that off:
+`doctor` then exits `0` after printing the report. Whether `doctor` should
+move to `2` for findings, given `2` already means "partial/attention needed"
+elsewhere, is an open design decision (issue #129); it currently stays at `1`.
+
+The convention is pinned by a test in `cmd/hooppy` that parses the package
+source: every integer literal returned from a `run*` function and every
+literal argument of `os.Exit` must be within `{0, 1, 2}`, so a future command
+cannot silently invent a fourth code.
+
 ## MCP server setup
 
 ### Claude Code (stdio)
