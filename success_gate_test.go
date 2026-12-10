@@ -773,6 +773,66 @@ func TestSuccessGate_F7_BytePreFilterNestedStringNoFire(t *testing.T) {
 	}
 }
 
+// TestCheckSuccess_KeySpellings covers the key spellings Go's decoder accepts
+// for a Success bool field: ASCII case variants of the same top-level key. The
+// byte pre-filter is only the gate to the authoritative map parse; the parse
+// decides the value type and whether the explicit false is present.
+//
+// Mutation: reverting success_gate.go:132 to bytes.Contains(data, successKey)
+// or success_gate.go:144 to an exact m["success"] lookup turns every
+// uppercase/mixed-case wantErr row RED by assertion (err becomes nil).
+func TestCheckSuccess_KeySpellings(t *testing.T) {
+	cases := []struct {
+		name        string
+		body        string
+		wantErr     bool
+		wantMessage string
+	}{
+		// Mutation: success_gate.go:132 — exact lowercase byte scan makes this row RED.
+		{name: "title_case_false", body: `{"Success":false}`, wantErr: true},
+		// Mutation: success_gate.go:132 — exact lowercase byte scan makes this row RED.
+		{name: "uppercase_false_with_message", body: `{"SUCCESS":false,"message":"m"}`, wantErr: true, wantMessage: "m"},
+		// Mutation: success_gate.go:144 — exact lowercase map lookup makes this row RED.
+		{name: "mixed_case_false", body: `{"sUcCeSs":false}`, wantErr: true},
+		{name: "mixed_case_variants_any_false_fires", body: `{"Success":true,"SUCCESS":false}`, wantErr: true},
+		{name: "title_case_true", body: `{"Success":true}`},
+		{name: "title_case_string_not_bool", body: `{"Success":"false"}`},
+		{name: "no_success_key", body: `{"id":1}`},
+		{name: "success_word_in_string_value", body: `{"note":"Success is a word"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkSuccess(nil, []byte(tc.body), "/spellings")
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("checkSuccess(%s) = %v, want nil — only an explicit top-level boolean success:false may fire", tc.body, err)
+				}
+				return
+			}
+			var sfe *SuccessFalseError
+			if !errorsAs(err, &sfe) {
+				t.Fatalf("checkSuccess(%s) error = %T (%v), want *SuccessFalseError — a case variant of the success key is the same decided false Go's decoder accepts", tc.body, err, err)
+			}
+			if tc.wantMessage != "" && sfe.Message != tc.wantMessage {
+				t.Errorf("Message = %q, want %q — message extraction must still work for a case-variant key", sfe.Message, tc.wantMessage)
+			}
+		})
+	}
+}
+
+// TestCheckSuccess_EscapedKeySpellingIsDocumentedLimit pins the documented
+// boundary of the allocation-free pre-filter: it scans only unescaped key
+// bytes. The JSON below uses \u0073 for the first s, so encoding/json would
+// decode the key as "success", but those literal bytes are absent from the raw
+// body and the fast path deliberately does not reach the map parse.
+func TestCheckSuccess_EscapedKeySpellingIsDocumentedLimit(t *testing.T) {
+	body := "{\"\\u0073uccess\":false}"
+	if err := checkSuccess(nil, []byte(body), "/escaped"); err != nil {
+		t.Fatalf("checkSuccess(%s) = %v, want nil — escaped key spellings are outside the documented fast path", body, err)
+	}
+}
+
 // BenchmarkCheckSuccess_LargeListBody measures the pre-filter cost on a body
 // the size of `search posts --all` (~23 MB, 10000 rows) that carries NO
 // "success" key — the common case for list reads. The byte scan must

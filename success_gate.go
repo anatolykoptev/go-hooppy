@@ -57,11 +57,40 @@ func extractSuccessFalseMessage(data []byte) string {
 	return ""
 }
 
-// successKey is the literal byte sequence the pre-filter scans for. Scanning
-// for the quoted key (not the bare word) avoids matching the value or a
-// substring of another key, and is the cheapest possible gate: a single
-// bytes.Contains over the raw body, no allocation.
+// successKey is the quoted key the pre-filter scans for, accepted in any
+// ASCII letter case. Scanning for the quoted key (not the bare word) avoids
+// matching a substring of another key. The scan is allocation-free: it never
+// copies or lowercases the body.
 var successKey = []byte(`"success"`)
+
+// containsSuccessKey reports whether data contains the quoted success key in
+// any ASCII letter case. It is a pre-filter only: the authoritative decision
+// is the JSON map parse in checkSuccess. The scan assumes the server spells
+// the key unescaped; a key written with a JSON \uXXXX escape does not contain
+// these literal bytes and deliberately stays outside this fast path.
+func containsSuccessKey(data []byte) bool {
+	for offset := 0; ; {
+		q := bytes.IndexByte(data[offset:], '"')
+		if q < 0 {
+			return false
+		}
+		start := offset + q
+		if start+len(successKey) > len(data) {
+			return false
+		}
+		if data[start+1]|0x20 == successKey[1] &&
+			data[start+2]|0x20 == successKey[2] &&
+			data[start+3]|0x20 == successKey[3] &&
+			data[start+4]|0x20 == successKey[4] &&
+			data[start+5]|0x20 == successKey[5] &&
+			data[start+6]|0x20 == successKey[6] &&
+			data[start+7]|0x20 == successKey[7] &&
+			data[start+8] == successKey[8] {
+			return true
+		}
+		offset = start + 1
+	}
+}
 
 // checkSuccess is the shared gate consulted by client.do and doWithRetry
 // after a successful decode. It is TYPE-INDEPENDENT: the explicit-
@@ -83,36 +112,43 @@ var successKey = []byte(`"success"`)
 // explicit success:false in the raw body, never on an absent field.
 //
 // Cost: a large list response (search posts --all returns ~23 MB, 10000 rows)
-// carries no "success" key at all. The byte pre-filter (bytes.Contains) finds
-// no match and returns nil WITHOUT allocating a map — the common read path
-// pays only a single linear scan. Only a body that contains the literal
-// "success" (a small mutation response, or a constructed edge case) proceeds
-// to the map parse. See BenchmarkCheckSuccess_LargeListBody for the measured
-// cost on a ~23 MB body with no success key.
+// carries no "success" key at all. The byte pre-filter finds no match and
+// returns nil WITHOUT allocating a map — the common read path pays only a
+// linear scan. Only a body that contains the quoted key in any letter case (a
+// small mutation response, or a constructed edge case) proceeds to the map
+// parse. See BenchmarkCheckSuccess_LargeListBody for the measured cost on a
+// ~23 MB body with no success key.
+//
+// The fast path assumes the server spells the key unescaped, in any letter
+// case. A key written with a JSON \uXXXX escape (which encoding/json would
+// still decode as "success") is outside that fast path by design and does not
+// reach the map parse; TestCheckSuccess_EscapedKeySpellingIsDocumentedLimit
+// pins that documented limit.
 func checkSuccess(out interface{}, data []byte, endpoint string) error {
 	_ = out // the gate is type-independent; out is kept for call-site symmetry
-	// Pre-filter: a cheap byte scan for the literal "success" key. A body
-	// without it cannot carry an explicit success:false, so short-circuit
-	// without allocating a map. This is the fast path for large list reads.
-	if !bytes.Contains(data, successKey) {
+	// Pre-filter: a cheap allocation-free byte scan for the quoted "success"
+	// key in any ASCII letter case. A body without it cannot carry an explicit
+	// unescaped success:false, so short-circuit without allocating a map.
+	if !containsSuccessKey(data) {
 		return nil
 	}
-	// The body contains "success" somewhere (as a key, or inside a nested
-	// string value). The map parse is the authority: only an explicit
-	// top-level "success":false fires.
+	// The body contains a success-key spelling somewhere (as a key, or inside
+	// a nested string value). The map parse is the authority: only an explicit
+	// top-level success:false fires, with the key matched case-insensitively
+	// like Go's decoder matches a Success bool field.
 	var m map[string]interface{}
 	if json.Unmarshal(data, &m) != nil {
 		return nil // unparseable body — no signal, let the decoded value stand
 	}
-	v, present := m["success"]
-	if !present {
-		return nil // absent at top level — no failure signal (the byte hit was
-		// inside a nested string value, not a top-level key)
-	}
-	if b, ok := v.(bool); ok && !b {
-		return &SuccessFalseError{
-			Endpoint: endpoint,
-			Message:  extractSuccessFalseMessage(data),
+	for key, v := range m {
+		if !strings.EqualFold(key, "success") {
+			continue
+		}
+		if b, ok := v.(bool); ok && !b {
+			return &SuccessFalseError{
+				Endpoint: endpoint,
+				Message:  extractSuccessFalseMessage(data),
+			}
 		}
 	}
 	return nil
