@@ -1,8 +1,11 @@
 package hooppy
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 )
@@ -97,4 +100,61 @@ func TestPaginateAll(t *testing.T) {
 			t.Errorf("total = %d, want 0 on fetch error", total)
 		}
 	})
+}
+
+// TestListAllWithTotal_Adapters drives each ListAll*WithTotal adapter over a
+// two-page fake server: both pages are fetched (page=1 then page=2), rows
+// accumulate, and the last total_rows is returned.
+func TestListAllWithTotal_Adapters(t *testing.T) {
+	walks := map[string]func(*Client) (int, int, error){
+		"accounts": func(c *Client) (int, int, error) {
+			l, n, err := c.ListAllAccountsWithTotal(context.Background(), ListAccountsFilter{})
+			return len(l), n, err
+		},
+		"crossposting": func(c *Client) (int, int, error) {
+			l, n, err := c.ListAllCrossPostingsWithTotal(context.Background())
+			return len(l), n, err
+		},
+		"projects": func(c *Client) (int, int, error) {
+			l, n, err := c.ListAllProjectsWithTotal(context.Background())
+			return len(l), n, err
+		},
+		"proxies": func(c *Client) (int, int, error) {
+			l, n, err := c.ListAllProxiesWithTotal(context.Background())
+			return len(l), n, err
+		},
+		"schedules": func(c *Client) (int, int, error) {
+			l, n, err := c.ListAllSchedulesWithTotal(context.Background())
+			return len(l), n, err
+		},
+		"watermarks": func(c *Client) (int, int, error) {
+			l, n, err := c.ListAllWatermarksWithTotal(context.Background())
+			return len(l), n, err
+		},
+	}
+	for name, walk := range walks {
+		t.Run(name, func(t *testing.T) {
+			var pages []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page := r.URL.Query().Get("page")
+				pages = append(pages, page)
+				if page == "2" {
+					_, _ = w.Write([]byte(`{"list":[{}],"total_rows":3,"is_has_more":false,"rows_limit":2}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"list":[{},{}],"total_rows":3,"is_has_more":true,"rows_limit":2}`))
+			}))
+			defer srv.Close()
+			n, total, err := walk(newTestClient(t, srv))
+			if err != nil {
+				t.Fatalf("walk: %v", err)
+			}
+			if n != 3 || total != 3 {
+				t.Errorf("got %d rows, total %d; want 3, 3", n, total)
+			}
+			if !reflect.DeepEqual(pages, []string{"1", "2"}) {
+				t.Errorf("page params = %v, want [1 2]", pages)
+			}
+		})
+	}
 }
