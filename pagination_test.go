@@ -19,7 +19,7 @@ func TestPaginateAll(t *testing.T) {
 			case 1:
 				return []int{1, 2}, 3, true, nil
 			case 2:
-				return []int{3}, 3, false, nil
+				return []int{3}, 4, false, nil
 			default:
 				return nil, 0, false, fmt.Errorf("unexpected page %d", page)
 			}
@@ -30,8 +30,8 @@ func TestPaginateAll(t *testing.T) {
 		if !reflect.DeepEqual(all, []int{1, 2, 3}) {
 			t.Errorf("all = %v, want [1 2 3]", all)
 		}
-		if total != 3 {
-			t.Errorf("total = %d, want 3", total)
+		if total != 4 {
+			t.Errorf("total = %d, want 4 (the last page's total_rows)", total)
 		}
 		if !reflect.DeepEqual(pages, []int{1, 2}) {
 			t.Errorf("pages = %v, want [1 2]", pages)
@@ -139,7 +139,7 @@ func TestListAllWithTotal_Adapters(t *testing.T) {
 				page := r.URL.Query().Get("page")
 				pages = append(pages, page)
 				if page == "2" {
-					_, _ = w.Write([]byte(`{"list":[{}],"total_rows":3,"is_has_more":false,"rows_limit":2}`))
+					_, _ = w.Write([]byte(`{"list":[{}],"total_rows":4,"is_has_more":false,"rows_limit":2}`))
 					return
 				}
 				_, _ = w.Write([]byte(`{"list":[{},{}],"total_rows":3,"is_has_more":true,"rows_limit":2}`))
@@ -149,8 +149,8 @@ func TestListAllWithTotal_Adapters(t *testing.T) {
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
-			if n != 3 || total != 3 {
-				t.Errorf("got %d rows, total %d; want 3, 3", n, total)
+			if n != 3 || total != 4 {
+				t.Errorf("got %d rows, total %d; want 3 rows and the last page's total 4", n, total)
 			}
 			if !reflect.DeepEqual(pages, []string{"1", "2"}) {
 				t.Errorf("page params = %v, want [1 2]", pages)
