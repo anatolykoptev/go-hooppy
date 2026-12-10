@@ -243,18 +243,19 @@ type SearchPostsAllResult struct {
 // of looping forever or silently truncating.
 //
 // If the walk hits the server's reachable window (Elasticsearch
-// max_result_window) this entry point returns an ERROR naming the cap — it
-// has no way to surface the Capped flag, and returning a silently-capped
-// list would repeat the silent-truncation defect. Callers that want the
-// bounded partial result (the rows already collected, marked honestly) MUST
-// use ListAllSearchPostsWithFirstAndLastTotal and check its Capped field.
+// max_result_window) this entry point returns the rows collected before the
+// cap together with a *ResultWindowCapError. The rows are a bounded partial
+// result, not a complete list; returning them without the error would repeat
+// the silent-truncation defect. Callers can use errors.As to identify the
+// cap. Callers that need the Capped flag and first/last totals MUST use
+// ListAllSearchPostsWithFirstAndLastTotal.
 func (c *Client) ListAllSearchPosts(ctx context.Context, f SearchPostsFilter) ([]SearchPost, error) {
 	res, err := c.ListAllSearchPostsWithFirstAndLastTotal(ctx, f)
 	if err != nil {
 		return nil, err
 	}
 	if res.Capped {
-		return nil, fmt.Errorf("hooppy: ListAllSearchPosts: walk stopped at the server's reachable window (Elasticsearch max_result_window) after %d rows — older rows exist but are unreachable by offset paging; use ListAllSearchPostsWithFirstAndLastTotal to receive the capped partial result, or narrow with date_from/date_to", len(res.List))
+		return res.List, &ResultWindowCapError{Rows: len(res.List)}
 	}
 	return res.List, nil
 }
@@ -268,16 +269,17 @@ func (c *Client) ListAllSearchPosts(ctx context.Context, f SearchPostsFilter) ([
 // and NewAllListEnvelopeHighChurn. See NewAllListEnvelope for the per
 // call-site table.
 //
-// Like ListAllSearchPosts, this entry point returns an ERROR on a capped walk
-// rather than a silently-capped list — use ListAllSearchPostsWithFirstAndLastTotal
-// for the bounded partial result.
+// Like ListAllSearchPosts, this entry point returns the rows collected
+// before a cap together with a *ResultWindowCapError rather than a
+// silently-capped list. Use ListAllSearchPostsWithFirstAndLastTotal when the
+// Capped flag and first/last totals are needed.
 func (c *Client) ListAllSearchPostsWithTotal(ctx context.Context, f SearchPostsFilter) ([]SearchPost, int, error) {
 	res, err := c.ListAllSearchPostsWithFirstAndLastTotal(ctx, f)
 	if err != nil {
 		return nil, 0, err
 	}
 	if res.Capped {
-		return nil, 0, fmt.Errorf("hooppy: ListAllSearchPostsWithTotal: walk stopped at the server's reachable window (Elasticsearch max_result_window) after %d rows — older rows exist but are unreachable by offset paging; use ListAllSearchPostsWithFirstAndLastTotal to receive the capped partial result, or narrow with date_from/date_to", len(res.List))
+		return res.List, res.LastTotalRows, &ResultWindowCapError{Rows: len(res.List)}
 	}
 	return res.List, res.LastTotalRows, nil
 }

@@ -129,6 +129,20 @@ func IsRateLimited(err error) bool {
 	return ae.StatusCode == http.StatusTooManyRequests
 }
 
+// ResultWindowCapError marks a /posts-search walk stopped at the server's
+// reachable window (Elasticsearch max_result_window). Rows is the number of
+// rows collected before the cap. Callers may match it with errors.As and use
+// the rows returned alongside it: they are a bounded partial result, not a
+// complete list; narrow with date_from/date_to to reach the rows beyond the
+// window.
+type ResultWindowCapError struct {
+	Rows int
+}
+
+func (e *ResultWindowCapError) Error() string {
+	return fmt.Sprintf("hooppy: search posts walk stopped at the server's reachable window (Elasticsearch max_result_window) after %d rows — older rows exist but are unreachable by offset paging; use the rows returned alongside this error as the capped partial result, or narrow with date_from/date_to", e.Rows)
+}
+
 // isResultWindowError reports whether err is the Elasticsearch
 // max_result_window rejection: HTTP 500 carrying "Result window is too large"
 // (an illegal_argument_exception). This is the server's HARD ceiling on offset

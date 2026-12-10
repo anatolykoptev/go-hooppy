@@ -1836,6 +1836,137 @@ func TestListAllSearchPosts_ResultWindowCap_ReturnsCollectedRows(t *testing.T) {
 	}
 }
 
+// Mutation: posts_search.go:258 — changing `return res.List,
+// &ResultWindowCapError{Rows: len(res.List)}` back to a nil-row error return
+// makes the collected-rows and errors.As assertions below fail.
+func TestListAllSearchPosts_ResultWindowCap_ReturnsRowsAndTypedError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pg := r.URL.Query().Get("page")
+		switch pg {
+		case "1", "2", "3":
+			w.Header().Set("Content-Type", "application/json")
+			start, _ := strconv.Atoi(pg)
+			w.Write([]byte(searchPostRows((start-1)*2+1, 2, 10000, true)))
+		default: // page 4 — the server wall
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte(resultWindowErrorBody))
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+
+	rows, err := c.ListAllSearchPosts(context.Background(), SearchPostsFilter{})
+	if err == nil {
+		t.Fatal("expected a *ResultWindowCapError on a capped walk, got nil — the cap must stay loud even though the partial rows are returned")
+	}
+	var capErr *ResultWindowCapError
+	if !errors.As(err, &capErr) {
+		t.Fatalf("error is %T, want *ResultWindowCapError: %v", err, err)
+	}
+	if capErr.Rows != 6 {
+		t.Errorf("ResultWindowCapError.Rows = %d, want 6", capErr.Rows)
+	}
+	if len(rows) != 6 {
+		t.Fatalf("len(rows) = %d, want 6 — the rows collected before the cap must be returned alongside the typed error, not discarded", len(rows))
+	}
+	for i, p := range rows {
+		if p.ID != i+1 {
+			t.Errorf("rows[%d].ID = %d, want %d — collected rows must be the rows actually served, in order", i, p.ID, i+1)
+		}
+	}
+}
+
+// Mutation: posts_search.go:282 — changing `return res.List,
+// res.LastTotalRows, &ResultWindowCapError{Rows: len(res.List)}` back to a
+// nil-row error return makes the collected-rows and errors.As assertions below fail.
+func TestListAllSearchPostsWithTotal_ResultWindowCap_ReturnsRowsTotalAndTypedError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pg := r.URL.Query().Get("page")
+		switch pg {
+		case "1", "2", "3":
+			w.Header().Set("Content-Type", "application/json")
+			start, _ := strconv.Atoi(pg)
+			w.Write([]byte(searchPostRows((start-1)*2+1, 2, 10000, true)))
+		default: // page 4 — the server wall
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte(resultWindowErrorBody))
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+
+	rows, total, err := c.ListAllSearchPostsWithTotal(context.Background(), SearchPostsFilter{})
+	if err == nil {
+		t.Fatal("expected a *ResultWindowCapError on a capped walk, got nil — the cap must stay loud even though the partial rows are returned")
+	}
+	var capErr *ResultWindowCapError
+	if !errors.As(err, &capErr) {
+		t.Fatalf("error is %T, want *ResultWindowCapError: %v", err, err)
+	}
+	if capErr.Rows != 6 {
+		t.Errorf("ResultWindowCapError.Rows = %d, want 6", capErr.Rows)
+	}
+	if total != 10000 {
+		t.Errorf("total = %d, want 10000 — the walker must return the last-seen total_rows alongside the partial rows", total)
+	}
+	if len(rows) != 6 {
+		t.Fatalf("len(rows) = %d, want 6 — the rows collected before the cap must be returned alongside the typed error, not discarded", len(rows))
+	}
+	for i, p := range rows {
+		if p.ID != i+1 {
+			t.Errorf("rows[%d].ID = %d, want %d — collected rows must be the rows actually served, in order", i, p.ID, i+1)
+		}
+	}
+}
+
+// TestListAllSearchPosts_MidWalkGeneric500_ReturnsNilAndPlainError is the
+// companion guard for the two simple walkers: a 500 that is NOT the
+// result-window error must still fail loud with no rows and must not be
+// mislabelled as a cap.
+func TestListAllSearchPosts_MidWalkGeneric500_ReturnsNilAndPlainError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(searchPostRows(1, 2, 10000, true)))
+		default: // page 2 — a GENERIC 500, not the result-window wall
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte(`{"message":"internal server error","status":500}`))
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+
+	rows, err := c.ListAllSearchPosts(context.Background(), SearchPostsFilter{})
+	if err == nil {
+		t.Fatal("ListAllSearchPosts: expected a loud error for a generic mid-walk 500, got nil")
+	}
+	if rows != nil {
+		t.Errorf("ListAllSearchPosts rows = %+v, want nil — a genuine mid-walk failure must return no partial list", rows)
+	}
+	var capErr *ResultWindowCapError
+	if errors.As(err, &capErr) {
+		t.Errorf("ListAllSearchPosts error is *ResultWindowCapError for a generic 500: %v", err)
+	}
+
+	rows, total, err := c.ListAllSearchPostsWithTotal(context.Background(), SearchPostsFilter{})
+	if err == nil {
+		t.Fatal("ListAllSearchPostsWithTotal: expected a loud error for a generic mid-walk 500, got nil")
+	}
+	if rows != nil {
+		t.Errorf("ListAllSearchPostsWithTotal rows = %+v, want nil — a genuine mid-walk failure must return no partial list", rows)
+	}
+	if total != 0 {
+		t.Errorf("ListAllSearchPostsWithTotal total = %d, want 0 on a failed walk", total)
+	}
+	if errors.As(err, &capErr) {
+		t.Errorf("ListAllSearchPostsWithTotal error is *ResultWindowCapError for a generic 500: %v", err)
+	}
+}
+
 // TestListAllSearchPosts_MidWalkGeneric500_FailsLoud is the companion guard:
 // a 500 that is NOT the result-window error MUST still fail loud. The walker
 // must not turn every server error into a partial success — that would mask
