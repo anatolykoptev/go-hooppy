@@ -266,7 +266,9 @@ func (c *Client) doPUT(ctx context.Context, path string, body interface{}, out i
 // without JSON-decoding into a Go struct. Used by UpdateScheduleFromEdit to
 // fetch the full /edit response (72 keys) as raw bytes so unmodelled fields
 // are preserved through the read-modify-write cycle — decoding into a Go
-// struct would silently drop them.
+// struct would silently drop them. The success gate runs here on the raw
+// bytes; they are still returned undecoded, so the caller owns any structural
+// check on top.
 func (c *Client) doGETRaw(ctx context.Context, path string) ([]byte, error) {
 	u := c.baseURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -289,6 +291,9 @@ func (c *Client) doGETRaw(ctx context.Context, path string) ([]byte, error) {
 	}
 	if int64(len(data)) > c.maxResponseBytes {
 		return nil, fmt.Errorf("hooppy: response exceeds max size %d bytes", c.maxResponseBytes)
+	}
+	if err := checkSuccess(nil, data, req.URL.Path); err != nil {
+		return nil, err
 	}
 	return data, nil
 }

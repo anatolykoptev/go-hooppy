@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -584,6 +585,86 @@ func TestUpdateScheduleFromEdit_RecognisableScheduleGuard(t *testing.T) {
 			t.Errorf("response name = %q, want New Name", resp.Schedules[0].Name)
 		}
 	})
+}
+
+// TestUpdateScheduleFromEdit_SuccessFalseGate pins the success gate on the
+// raw /edit decode path: a 200 carrying an explicit top-level success:false
+// is a decided server failure, so UpdateScheduleFromEdit must surface the
+// typed error and must never continue into the full-state PUT.
+//
+// Mutation: removing the `if err := checkSuccess(nil, data, req.URL.Path); err != nil`
+// block from doGETRaw in client.go turns this test RED on the errors.As
+// assertion (the response then reaches the structural guard as an ordinary
+// one-key map instead of surfacing *SuccessFalseError).
+func TestUpdateScheduleFromEdit_SuccessFalseGate(t *testing.T) {
+	putCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/posts/schedules/42/edit":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"success":false,"message":"nope"}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/posts/schedules/42":
+			putCalls++
+			w.Write([]byte(`{"schedules":[{"id":42}]}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+
+	overrides, err := ScheduleOverride("name", "New Name")
+	if err != nil {
+		t.Fatalf("ScheduleOverride: %v", err)
+	}
+	_, err = c.UpdateScheduleFromEdit(context.Background(), 42, overrides)
+	if err == nil {
+		t.Fatal("UpdateScheduleFromEdit: expected success:false error, got nil")
+	}
+	var successErr *SuccessFalseError
+	if !errors.As(err, &successErr) {
+		t.Fatalf("error type = %T, want *SuccessFalseError (err=%v)", err, err)
+	}
+	if successErr.Message != "nope" {
+		t.Errorf("SuccessFalseError.Message = %q, want %q", successErr.Message, "nope")
+	}
+	if putCalls != 0 {
+		t.Errorf("PUT issued %d time(s), want 0 — success:false must stop the read-modify-write before the PUT", putCalls)
+	}
+}
+
+// TestDoGETRawReturnsBytesWhenSuccessGatePasses verifies that running the
+// success gate does not change the raw-bytes contract: a body without a
+// success key and a body with explicit success:true are both returned exactly
+// as served, undecoded.
+func TestDoGETRawReturnsBytesWhenSuccessGatePasses(t *testing.T) {
+	bodies := map[string][]byte{
+		"/no-success-key": []byte(`{"id":42,"name":"A"}`),
+		"/success-true":   []byte(`{"success":true,"id":42}`),
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := bodies[r.URL.Path]
+		if !ok {
+			t.Errorf("unexpected request path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(body)
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+
+	for path, want := range bodies {
+		got, err := c.doGETRaw(context.Background(), path)
+		if err != nil {
+			t.Fatalf("doGETRaw(%q): %v", path, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("doGETRaw(%q) bytes = %q, want exactly %q", path, got, want)
+		}
+	}
 }
 
 // --- Edit-state identity/completeness guard (issue #158) ---
