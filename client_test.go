@@ -756,3 +756,100 @@ func TestImportSearchPost_NoRetryOptions(t *testing.T) {
 		t.Errorf("import calls = %d, want 1 (no retry without RetryOptions)", got)
 	}
 }
+
+// TestRetry_ResultWindowWall_NotRetried pins Refs #127 item 1: the
+// Elasticsearch max_result_window rejection is a DETERMINISTIC 500 — from +
+// size does not change between attempts, so the server refuses the same
+// offset every time. A retry-enabled client must surface it on the FIRST
+// attempt instead of burning the whole backoff ladder for the identical
+// refusal. The stub answers the wall body with 500 on every request; the
+// client must have seen exactly one.
+//
+// The error must still be recognised by isResultWindowError (errors.As
+// reaches the *APIError), which is what the walker's "return the rows
+// collected so far when capped" branch keys on.
+//
+// Mutation: revert the `&& !isResultWindowError(ae)` condition in doWithRetry
+// (client.go, the retryable-status branch) and this test goes RED with
+// calls = 3 — the wall is retried the full fastRetryOpts ladder again.
+func TestRetry_ResultWindowWall_NotRetried(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte(resultWindowErrorBody))
+	}))
+	defer srv.Close()
+	c, err := NewClient(Config{Token: "x", BaseURL: srv.URL, RetryOptions: fastRetryOpts()})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	_, err = c.ListSearchPosts(context.Background(), SearchPostsFilter{})
+	if err == nil {
+		t.Fatal("expected error from the result-window wall, got nil")
+	}
+	if !isResultWindowError(err) {
+		t.Errorf("isResultWindowError(%v) = false, want true — the walker keys its capped branch on this, the *APIError must survive the retry layer", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("calls = %d, want 1 — the result-window wall is deterministic (from + size never changes between attempts); retrying it burns the backoff ladder for the same refusal (Refs #127 item 1)", got)
+	}
+}
+
+// TestRetry_Generic500_StillRetried is the companion guard for
+// TestRetry_ResultWindowWall_NotRetried: excluding the result-window wall
+// from the retry set must NOT exclude other 5xx. A generic 500 ({"message":
+// "boom"}, no wall phrase) on a retry-enabled client still walks the full
+// fastRetryOpts ladder — exactly MaxAttempts (3) requests.
+func TestRetry_Generic500_StillRetried(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte(`{"message":"boom"}`))
+	}))
+	defer srv.Close()
+	c, err := NewClient(Config{Token: "x", BaseURL: srv.URL, RetryOptions: fastRetryOpts()})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	_, err = c.ListSearchPosts(context.Background(), SearchPostsFilter{})
+	if err == nil {
+		t.Fatal("expected error from persistent 500, got nil")
+	}
+	if isResultWindowError(err) {
+		t.Errorf("isResultWindowError(%v) = true, want false — a generic 500 is not the result-window wall", err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Errorf("calls = %d, want 3 (fastRetryOpts MaxAttempts) — a generic 500 must keep its retry behaviour", got)
+	}
+}
+
+// TestRetry_429Unchanged pins that the result-window exclusion did not touch
+// 429 handling: a persistent 429 (no Retry-After) on a retry-enabled client
+// still walks the full fastRetryOpts ladder — exactly MaxAttempts (3)
+// requests — and surfaces the rate-limit error.
+func TestRetry_429Unchanged(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"error":"rate limited"}`))
+	}))
+	defer srv.Close()
+	c, err := NewClient(Config{Token: "x", BaseURL: srv.URL, RetryOptions: fastRetryOpts()})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	_, err = c.ListSearchPosts(context.Background(), SearchPostsFilter{})
+	if err == nil {
+		t.Fatal("expected error from persistent 429, got nil")
+	}
+	if !IsRateLimited(err) {
+		t.Errorf("IsRateLimited(%v) = false, want true", err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Errorf("calls = %d, want 3 (fastRetryOpts MaxAttempts) — 429 retry behaviour must be unchanged", got)
+	}
+}
