@@ -43,8 +43,21 @@ func TestExitCodeLiteralsAreWithinConvention(t *testing.T) {
 	osExitLiterals := 0
 	var violations []string
 
-	report := func(format string, args ...interface{}) {
-		violations = append(violations, fmt.Sprintf(format, args...))
+	checkLiteral := func(expr ast.Expr, path, function, action string) bool {
+		spelling, ok := signedIntegerLiteral(expr)
+		if !ok {
+			return false
+		}
+		value, err := strconv.ParseInt(spelling, 0, 64)
+		switch {
+		case err != nil:
+			violations = append(violations, fmt.Sprintf("%s: %s %s literal %s: %v",
+				path, function, action, spelling, err))
+		case !allowed[value]:
+			violations = append(violations, fmt.Sprintf("%s: %s %s literal %s outside the convention {0, 1, 2}",
+				path, function, action, spelling))
+		}
+		return true
 	}
 
 	for _, path := range paths {
@@ -76,18 +89,8 @@ func TestExitCodeLiteralsAreWithinConvention(t *testing.T) {
 				if !ok || pkg.Name != "os" || len(call.Args) != 1 {
 					return true
 				}
-				lit, ok := call.Args[0].(*ast.BasicLit)
-				if !ok || lit.Kind != token.INT {
-					return true
-				}
-				v, perr := strconv.ParseInt(lit.Value, 10, 64)
-				if perr != nil {
-					return true
-				}
-				osExitLiterals++
-				if !allowed[v] {
-					report("%s: %s calls os.Exit(%s) — literal %d is outside the convention {0, 1, 2}",
-						path, fn.Name.Name, lit.Value, v)
+				if checkLiteral(call.Args[0], path, fn.Name.Name, "passes to os.Exit") {
+					osExitLiterals++
 				}
 				return true
 			})
@@ -105,18 +108,7 @@ func TestExitCodeLiteralsAreWithinConvention(t *testing.T) {
 					return false
 				case *ast.ReturnStmt:
 					for _, res := range n.Results {
-						lit, ok := res.(*ast.BasicLit)
-						if !ok || lit.Kind != token.INT {
-							continue
-						}
-						v, perr := strconv.ParseInt(lit.Value, 10, 64)
-						if perr != nil {
-							continue
-						}
-						if !allowed[v] {
-							report("%s: %s returns %s — literal %d is outside the convention {0, 1, 2}",
-								path, fn.Name.Name, lit.Value, v)
-						}
+						checkLiteral(res, path, fn.Name.Name, "returns")
 					}
 				}
 				return true
@@ -135,6 +127,36 @@ func TestExitCodeLiteralsAreWithinConvention(t *testing.T) {
 	if len(violations) > 0 {
 		t.Errorf("exit-code convention violated (0 = complete, 1 = error, 2 = partial; see README.md \"Exit codes\"):\n  %s",
 			strings.Join(violations, "\n  "))
+	}
+}
+
+// signedIntegerLiteral unwraps parentheses and unary signs around an integer literal.
+func signedIntegerLiteral(expr ast.Expr) (string, bool) {
+	negative := false
+	for {
+		switch node := expr.(type) {
+		case *ast.ParenExpr:
+			expr = node.X
+		case *ast.UnaryExpr:
+			switch node.Op {
+			case token.SUB:
+				negative = !negative
+			case token.ADD:
+			default:
+				return "", false
+			}
+			expr = node.X
+		case *ast.BasicLit:
+			if node.Kind != token.INT {
+				return "", false
+			}
+			if negative {
+				return "-" + node.Value, true
+			}
+			return node.Value, true
+		default:
+			return "", false
+		}
 	}
 }
 

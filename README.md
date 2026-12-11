@@ -249,10 +249,9 @@ Every command follows one convention: `0` complete, `1` error (no usable
 result), `2` **partial** — the result is usable but incomplete, such as a
 capped `--all` search walk (the server refuses paging past its reachable
 window) or a truncated queue read (`is_has_more=true`). A partial result
-still emits everything the server returned on stdout, with stderr explaining
-what is missing and how to recover it, so a script can tell "everything came
-back" from "something usable came back but not all of it" from "nothing
-usable came back".
+writes command-specific output to stdout. For `schedules queue`, pass
+`--json` to get the full response to that request, including the returned
+post rows.
 
 | Command | Exit codes |
 |---------|------------|
