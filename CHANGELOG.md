@@ -105,6 +105,25 @@
 * **`parseMetricFloat`/`parseMetricInt` silent 1000×-wrong value on a decimal comma** (#65): the accessors stripped commas before `ParseFloat`/`Atoi`, so a decimal-comma string from the vendor's Russian locale (`"0,520"` = the ratio 0.520) silently became `520.0` with `err==nil`, and `"1,2,3"` became `123` on the int path — the exact silent-wrongness class these accessors exist to prevent. The shape is now validated BEFORE stripping: only a plain decimal or a comma-thousands-grouped number is accepted; a leading-zero head followed by a comma (`"0,520"`), non-thousands-grouped commas (`"1,2,3"`, `"3,14"`), and other-locale separators (`"1 234"`, `"1.234,56"`) return an error.
 * **Negative metric thresholds fell through the refusal guard** (#65): the guard used `> 0`, so a caller passing `-1` (directly, or from a computed threshold like `avg-stddev` going negative) took neither branch — no error, no parameter, an unfiltered result while the help stated the flag errors. The guard now fires on `!= 0` for the four ints and the float.
 * **BEHAVIOUR CHANGE — negative page/ID filters now error across all list endpoints** (#65): every list endpoint that took a page or ID filter gated on `> 0` had the same silent-negative hole — a negative took neither branch (no error, no parameter), so the server returned an unfiltered or first-page result that looked filtered. `ListAccounts`, `ListPages`, `ListPosts`, `ListSearchPosts`, `ListProjects`, `ListSchedules`, `ListWatermarks`, and `ListNotifications` now reject negative page/ID values with an error before any request is issued; zero stays the unset sentinel. This is BEHAVIOUR-CHANGING for consumers that previously passed a negative (e.g. `--page -1` via the CLI's signed `IntVar`, or a computed `page-1` that underflowed): they got a result set and now get an error. Under `release-please` this ships as a `fix:` patch bump; callers must pass 0 (or omit) to leave a filter unset.
+## [1.4.2](https://github.com/anatolykoptev/go-hooppy/compare/v1.4.1...v1.4.2) (2026-12-12)
+
+
+### Fixed
+
+* **client:** do not retry the Elasticsearch result-window wall ([#199](https://github.com/anatolykoptev/go-hooppy/issues/199)) ([10e6d1e](https://github.com/anatolykoptev/go-hooppy/commit/10e6d1e5eda22e463579ab15d1d5f94046f6dd40))
+* **posts:** refuse a publish-at post update when its publication_date cannot be recovered ([#201](https://github.com/anatolykoptev/go-hooppy/issues/201)) ([9026e7d](https://github.com/anatolykoptev/go-hooppy/commit/9026e7d985ca46f098911f937dd141eec85ea693))
+* **recorder:** order-independent array union, type-conflict warning, no-scalar fixed-point refusal ([#194](https://github.com/anatolykoptev/go-hooppy/issues/194)) ([c903de9](https://github.com/anatolykoptev/go-hooppy/commit/c903de9a3cdb0b26a31183c40b7400391316adb2))
+
+
+### Changed
+
+* **list:** one generic walk for the ListAll*WithTotal loops ([#198](https://github.com/anatolykoptev/go-hooppy/issues/198)) ([af577c6](https://github.com/anatolykoptev/go-hooppy/commit/af577c68972c44b93c7e2096b29ca21581956f11))
+
+
+### Documentation
+
+* **cli:** document the exit-code convention and pin it ([#200](https://github.com/anatolykoptev/go-hooppy/issues/200)) ([12f9289](https://github.com/anatolykoptev/go-hooppy/commit/12f9289449265b2bbdb868945edd7a001bd3b05b))
+
 ## [1.4.1](https://github.com/anatolykoptev/go-hooppy/compare/v1.4.0...v1.4.1) (2026-12-07)
 
 
