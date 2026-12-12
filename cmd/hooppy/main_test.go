@@ -97,6 +97,7 @@ func TestRunDoctor_ExitCode_NoErrors(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	code := runDoctor(context.Background(), c, &out, &errOut, 7, true)
+	assertDocumentedExitCode(t, "doctor", code)
 	if code != 0 {
 		t.Fatalf("runDoctor exit code = %d, want 0 (no errors in log); stdout=%s stderr=%s", code, out.String(), errOut.String())
 	}
@@ -118,8 +119,9 @@ func TestRunDoctor_ExitCode_GroupedErrors(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	code := runDoctor(context.Background(), c, &out, &errOut, 7, true)
-	if code == 0 {
-		t.Fatalf("runDoctor exit code = 0, want non-zero (grouped error inside window); stdout=%s stderr=%s", out.String(), errOut.String())
+	assertDocumentedExitCode(t, "doctor", code)
+	if code != 1 {
+		t.Fatalf("runDoctor exit code = %d, want 1 (grouped error inside window); stdout=%s stderr=%s", code, out.String(), errOut.String())
 	}
 }
 

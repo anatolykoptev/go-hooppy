@@ -24,7 +24,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -168,4 +170,33 @@ func returnsInt(ft *ast.FuncType) bool {
 	}
 	id, ok := ft.Results.List[0].Type.(*ast.Ident)
 	return ok && id.Name == "int"
+}
+
+// assertDocumentedExitCode compares a runner's observed status with its README
+// row. Behavior tests independently assert the exact exit code for each case.
+func assertDocumentedExitCode(t *testing.T, command string, code int) {
+	t.Helper()
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(readme), "\n## Exit codes\n")
+	if !ok {
+		t.Fatal("README is missing the Exit codes section")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	for _, line := range strings.Split(section, "\n") {
+		columns := strings.Split(line, "|")
+		if len(columns) < 4 || !slices.Contains(strings.Split(columns[1], "`"), command) {
+			continue
+		}
+		codes, _, _ := strings.Cut(columns[2], " — ")
+		if !slices.Contains(strings.FieldsFunc(codes, func(r rune) bool {
+			return r == ' ' || r == ','
+		}), strconv.Itoa(code)) {
+			t.Errorf("README exit codes for %s (%s) omit observed exit code %d", command, strings.TrimSpace(codes), code)
+		}
+		return
+	}
+	t.Errorf("README exit code table is missing %s", command)
 }

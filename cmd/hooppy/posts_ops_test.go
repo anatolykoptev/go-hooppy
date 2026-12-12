@@ -174,6 +174,7 @@ func TestPostsDelete_F2_PartialBatchExits2WithPerIDReport(t *testing.T) {
 	}
 	var out, errOut bytes.Buffer
 	code := runDeletePosts(context.Background(), newCLITestClient(t, st.Server), &out, &errOut, in)
+	assertDocumentedExitCode(t, "posts delete", code)
 	if code != 2 {
 		t.Fatalf("exit = %d, want 2 (partial); stdout: %s stderr: %s", code, out.String(), errOut.String())
 	}

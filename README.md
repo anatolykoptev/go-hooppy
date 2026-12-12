@@ -245,8 +245,9 @@ A row whose `operation_date` fails to parse is reported in `unparseable_rows` â€
 
 ## Exit codes
 
-Every command follows one convention: `0` complete, `1` error (no usable
-result), `2` **partial** â€” the result is usable but incomplete, such as a
+The exit-code convention is `0` complete, `1` error, and `2` **partial**,
+meaning the result is usable but incomplete. Stdout may contain command-specific
+results or diagnostics even on error. Partial results include a
 capped `--all` search walk (the server refuses paging past its reachable
 window) or a truncated queue read (`is_has_more=true`). A partial result
 writes command-specific output to stdout. For `schedules queue`, pass
@@ -273,9 +274,9 @@ move to `2` for findings, given `2` already means "partial/attention needed"
 elsewhere, is an open design decision (issue #129); it currently stays at `1`.
 
 The convention is pinned by a test in `cmd/hooppy` that parses the package
-source: every integer literal returned from a `run*` function and every
-literal argument of `os.Exit` must be within `{0, 1, 2}`, so a future command
-cannot silently invent a fourth code.
+source for integer literals returned from `run*` functions with an `int`
+result or passed directly to `os.Exit`. The literal-only check requires those
+values to be in `{0, 1, 2}`.
 
 ## MCP server setup
 

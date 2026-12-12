@@ -340,6 +340,7 @@ func TestRunScheduleQueue_IssuesExactlyOneRequest(t *testing.T) {
 	// is_has_more=true → exit 2 (partial/truncated), NOT 0 — a partial
 	// answer must not look complete to a script. Exit 2 distinguishes
 	// partial from error (exit 1) so a script can branch (item F).
+	assertDocumentedExitCode(t, "schedules queue", code)
 	if code != 2 {
 		t.Fatalf("runScheduleQueue exit = %d, want 2 — is_has_more=true is a PARTIAL result; the exit code must signal incompleteness (2=partial, 1=error); stderr: %s", code, errOut.String())
 	}
