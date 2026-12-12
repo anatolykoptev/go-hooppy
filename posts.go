@@ -418,6 +418,19 @@ func buildPostUpdatePayload(op string, postID int, edit *PostEditResponse, texts
 			op, postID)
 	}
 
+	// Fail closed: a publish-at post (when_type=2) carries its target in
+	// publication_date — the date IS the target. The payload field is
+	// *PublicationDate with json:",omitempty", so a nil date silently
+	// drops the key from the PUT rather than being transmitted. Whether
+	// the server ever returns a null date for a when_type=2 post is
+	// unmeasured; this is a defensive refusal, not a claim about the
+	// server. Refuse rather than send a request that would publish a
+	// dated post with no date at all.
+	if edit.PublicationWhenType == 2 && edit.PublicationDate == nil {
+		return postUpdatePayload{}, fmt.Errorf("hooppy: %s: post %d: publication_when_type=2 (publish at) but the edit response carried no publication_date — cannot recover the date target, refusing to send a request that would publish without a date",
+			op, postID)
+	}
+
 	// Server expects arrays and objects, not null — matching the three
 	// sibling writers (CopySearchPost, RewriteSearchPost, ImportSearchPost).
 	// A text-only post yields a nil attachments slice; an edit response
