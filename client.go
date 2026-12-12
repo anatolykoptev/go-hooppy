@@ -424,9 +424,9 @@ func (c *Client) do(req *http.Request, out interface{}) error {
 }
 
 // doWithRetry wraps a request-builder closure with retry.Do for transient
-// failures (429/5xx). Non-retryable APIErrors (4xx other than 429) and
-// body-read/decode errors are wrapped with retry.Permanent to stop
-// immediately. Retryable APIErrors with a Retry-After header use
+// failures (429/5xx). Non-retryable APIErrors (4xx other than 429, plus the
+// deterministic Elasticsearch result-window 500) and body-read/decode errors
+// are wrapped with retry.Permanent to stop immediately. Retryable APIErrors with a Retry-After header use
 // retry.RetryAfter to override the exponential backoff. MaxElapsedTime
 // defaults to 30s if unset. Context is the sole deadline authority —
 // retry.Do respects ctx.Done().
@@ -447,13 +447,22 @@ func (c *Client) doWithRetry(ctx context.Context, buildReq func() (*http.Request
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			ae := newAPIError(resp)
-			if isRetryableStatus(resp.StatusCode) {
+			// The Elasticsearch result-window rejection is a DETERMINISTIC 500:
+			// from + size does not change between attempts, so the server refuses
+			// the same offset every time — retrying it burns the whole backoff
+			// ladder for the identical refusal (Refs #127 item 1). Exclude it from
+			// the retryable set so it takes the retry.Permanent path below, the
+			// same wrapping the non-retryable 4xx uses; retry.Do unwraps it on
+			// the way out, so the *APIError still reaches isResultWindowError
+			// (errors.As) in the walker's capped branch. Every other 5xx and 429
+			// keeps its retry behaviour.
+			if isRetryableStatus(resp.StatusCode) && !isResultWindowError(ae) {
 				if ae.RetryAfter > 0 {
 					return struct{}{}, retry.RetryAfter(ae.RetryAfter, ae)
 				}
 				return struct{}{}, ae // retryable, bare error
 			}
-			return struct{}{}, retry.Permanent(ae) // non-retryable 4xx
+			return struct{}{}, retry.Permanent(ae) // non-retryable 4xx, or the deterministic result-window 500
 		}
 		if out == nil {
 			return struct{}{}, nil

@@ -1276,3 +1276,109 @@ func TestBuildPostUpdatePayload_ErrorNamesCallerIDAndOp(t *testing.T) {
 		t.Errorf("error does not name the operation (UpdatePostText): %q — with the op name restored a refusal identifies which caller refused", err.Error())
 	}
 }
+
+// TestBuildPostUpdatePayload_PublishAtNilDate_Refuses is the issue-#55
+// guard's regression scenario: all four cases of the guard's contract live
+// in ONE test, so the scenario fails as a whole when the production guard
+// is removed (the refusal case turns RED) and an overly broad guard — one
+// that refuses every when_type=2 post — is caught by the positive cases.
+// No case passes independently while the guard is gone.
+//
+// Refusal case: a publish-at post (publication_when_type=2) whose edit
+// response carries no publication_date must be refused BEFORE any
+// full-state PUT is built. The payload field is *PublicationDate with
+// json:",omitempty", so a nil date silently drops the key from the PUT of
+// a "publish at" post — the date IS that post's target. Whether the server
+// ever returns a null date for such a post is unmeasured; the guard is a
+// defensive refusal.
+//
+// The refusal selection is NON-EMPTY so the page-target guard (when_type
+// != 3 && empty selection → refuse) does NOT fire — an empty selection
+// would make the refusal case pass for the wrong reason.
+//
+// Mutation: posts.go:429 `edit.PublicationWhenType == 2 && edit.PublicationDate == nil`
+// — removing that guard condition turns the refusal sub-test RED and hence
+// the whole scenario RED (the payload builds without error and the nil-date
+// assertions never run).
+func TestBuildPostUpdatePayload_PublishAtNilDate_Refuses(t *testing.T) {
+	t.Run("when_type=2 nil date refuses", func(t *testing.T) {
+		edit := &PostEditResponse{
+			ID:                       7,
+			PublicationWhenType:      2, // publish at
+			PublicationDate:          nil,
+			SelectedPagesBySourceIDs: map[int][]int{1: {10, 11}}, // non-empty: the page-target guard must NOT fire
+		}
+		_, err := buildPostUpdatePayload("UpdatePostText", 42, edit, nil, 0)
+		if err == nil {
+			t.Fatal("expected fail-closed error for when_type=2 with a nil publication_date, got nil — the nil date would be silently dropped by omitempty")
+		}
+		if !strings.Contains(err.Error(), "UpdatePostText") {
+			t.Errorf("error does not name the operation (UpdatePostText): %q", err.Error())
+		}
+		if !strings.Contains(err.Error(), "post 42") {
+			t.Errorf("error does not name the caller's postID 42: %q", err.Error())
+		}
+	})
+
+	t.Run("when_type=2 with date preserved", func(t *testing.T) {
+		// The positive half: a publish-at post WITH a recovered
+		// publication_date builds normally and the date is preserved
+		// verbatim in the payload.
+		date := &PublicationDate{Date: "15.01.2027", Hours: "12", Minutes: "25"}
+		edit := &PostEditResponse{
+			ID:                       7,
+			PublicationWhenType:      2, // publish at
+			PublicationDate:          date,
+			SelectedPagesBySourceIDs: map[int][]int{1: {10}},
+		}
+		payload, err := buildPostUpdatePayload("UpdatePostText", 42, edit, nil, 0)
+		if err != nil {
+			t.Fatalf("buildPostUpdatePayload: %v — a when_type=2 post with a recovered date must build", err)
+		}
+		if payload.PublicationDate == nil {
+			t.Fatal("payload.PublicationDate is nil — the recovered date must be preserved in the payload")
+		}
+		if *payload.PublicationDate != *date {
+			t.Errorf("payload.PublicationDate = %+v, want %+v (verbatim)", *payload.PublicationDate, *date)
+		}
+	})
+
+	// The guard's scope: only when_type=2 (publish at) is refused for a
+	// nil date. A publish-now post (when_type=1) and a by-schedule post
+	// (when_type=3, non-zero schedule_id) carry their target elsewhere and
+	// keep building without a date.
+	tests := []struct {
+		name string
+		edit PostEditResponse
+	}{
+		{
+			name: "when_type=1 publish now",
+			edit: PostEditResponse{
+				ID:                       7,
+				PublicationWhenType:      1,
+				PublicationDate:          nil,
+				SelectedPagesBySourceIDs: map[int][]int{1: {10}}, // non-empty: the page-target guard must NOT fire
+			},
+		},
+		{
+			name: "when_type=3 by schedule",
+			edit: PostEditResponse{
+				ID:                  7,
+				PublicationWhenType: 3,
+				PublicationDate:     nil,
+				ScheduleID:          55576, // non-zero: the schedule guard must NOT fire
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := buildPostUpdatePayload("UpdatePostText", 42, &tc.edit, nil, tc.edit.ScheduleID)
+			if err != nil {
+				t.Fatalf("buildPostUpdatePayload: %v — the nil-date guard is scoped to when_type=2; %s must still build", err, tc.name)
+			}
+			if payload.PublicationDate != nil {
+				t.Errorf("payload.PublicationDate = %+v, want nil — the edit response carried no date", *payload.PublicationDate)
+			}
+		})
+	}
+}
