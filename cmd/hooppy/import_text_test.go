@@ -748,6 +748,7 @@ func TestRunImport_BatchFlagOff_DetectionReadFailureNonFatal(t *testing.T) {
 	var out, errOut strings.Builder
 	code := runImport(context.Background(), c, &out, &errOut, impIn(0, []int{6001, 6002, 6003}, 1, 1, false))
 	// Partial: 2 succeeded, 1 failed → exit 2.
+	assertDocumentedExitCode(t, "search import", code)
 	if code != 2 {
 		t.Fatalf("exit %d; want 2 (partial: 2 succeeded, 1 resolve failed); stderr=%s", code, errOut.String())
 	}
@@ -993,6 +994,7 @@ func TestRunImport_BatchAllFailed_Exits1(t *testing.T) {
 
 	var out, errOut strings.Builder
 	code := runImport(context.Background(), c, &out, &errOut, impIn(0, []int{6101, 6102}, 1, 1, false))
+	assertDocumentedExitCode(t, "search import", code)
 	if code != 1 {
 		t.Fatalf("exit %d; want 1 (every post failed = error, NOT partial/exit 2); stderr=%s", code, errOut.String())
 	}

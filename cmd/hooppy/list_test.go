@@ -358,6 +358,7 @@ func TestRunListSearchPosts_AllCapped_ReturnsRowsAndExits2(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	code := runListSearchPosts(context.Background(), c, &out, &errOut, hooppy.SearchPostsFilter{}, true)
+	assertDocumentedExitCode(t, "search posts", code)
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2 — a capped --all walk is a PARTIAL read (repo convention: 0=complete, 1=error, 2=partial, per runScheduleQueue); stdout=%q stderr=%q", code, out.String(), errOut.String())
 	}
@@ -418,6 +419,7 @@ func TestRunListSearchPosts_AllMidWalkGeneric500_Exits1(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	code := runListSearchPosts(context.Background(), c, &out, &errOut, hooppy.SearchPostsFilter{}, true)
+	assertDocumentedExitCode(t, "search posts", code)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 — a generic mid-walk 500 is an ERROR, not a capped partial (stdout=%q stderr=%q)", code, out.String(), errOut.String())
 	}

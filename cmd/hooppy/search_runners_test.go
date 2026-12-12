@@ -94,6 +94,7 @@ func TestRunStopParsing_StillRunning_NotSuccess_F1(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	code := runStopParsing(context.Background(), newStubClient(t, srv), &out, &errOut)
+	assertDocumentedExitCode(t, "search stop", code)
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2 — a stop whose oracle still shows in_progress is ACCEPTED-but-not-yet-idle (a partial outcome, not an error); exit 1 is reserved for a failed DELETE (finding 3)", code)
 	}
@@ -130,6 +131,7 @@ func TestRunStopParsing_DeleteFails_Exit1_F9a(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	code := runStopParsing(context.Background(), newStubClient(t, srv), &out, &errOut)
+	assertDocumentedExitCode(t, "search stop", code)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 — a FAILED DELETE is an error (exit 1), not a partial outcome (exit 2); finding 3 reserves 1 for the DELETE failure and 2 for accepted-but-not-yet-idle", code)
 	}
@@ -541,6 +543,7 @@ func TestRunRewriteSearchPost_PartialEncodeError_HandlesIt(t *testing.T) {
 				SelectedPagesIDs:    pids(1),
 			},
 		})
+	assertDocumentedExitCode(t, "search rewrite", code)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 — a partial batch whose stdout encode fails must exit 1 (the operator's record could not be written), not 2 (partial with no record — the outcome the branch exists to prevent); stderr: %s", code, errOut.String())
 	}
